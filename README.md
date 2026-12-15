@@ -4,6 +4,26 @@ A framework-appropriate React companion to Solid and Angular Signal Store.
 It keeps typed nested updates and batched commits, but reads through React's
 external-store hooks, not a mutable render-time signal proxy.
 
+## Install from npm
+
+In a project using React 18 or React 19:
+
+```sh
+npm install @adsq/react-signal-store@0.1.0
+```
+
+The React hooks require React. Use the `/core` entry point when you only need the store without importing React at runtime. JSNQ is optional; see [Optional JSNQ](#optional-jsnq) for the install command.
+
+### Install from Git (source alternative)
+
+Replace `STORE_SHA` with a reviewed commit. Git installs build via `prepare` and require lifecycle scripts:
+
+```sh
+npm install 'git+https://github.com/adsqx/react-signal-store.git#STORE_SHA'
+```
+
+## Quick start
+
 ```tsx
 import {createReactSignalStore, useStoreSelector, useStorePath} from '@adsq/react-signal-store';
 
@@ -50,6 +70,10 @@ Install the published `@adsq/jsnq@0.2.0` alongside the store to use
 `@adsq/react-signal-store/jsnq`. It is an optional peer, not bundled or
 imported by the root or core. No global bridge registration is needed.
 The adapter operates on the same store and transaction as the hooks.
+
+```sh
+npm install @adsq/jsnq@0.2.0
+```
 
 ```tsx
 import {createReactSignalStore, useStoreSelector} from '@adsq/react-signal-store';
