@@ -35,3 +35,24 @@ useStorePath(typed,['payment','other']);
 // @ts-expect-error a write on the wrong variant would create a new field
 typed.setValue(['payment','iban'],'x');
 typed.setValue(['payment'],{type:'wire',iban:'x'});
+
+import {jsnq} from '../src/jsnq.js';
+import {where} from '@adsq/jsnq';
+const rows=jsnq(typed,['rows']);
+const firstLabel:string|undefined=rows.$queryOne(rows.where('label','===','abc'))?.label;
+const liveLabel:string|undefined=rows.$liveQueryOne(where('label','===','abc')).getSnapshot()?.label;
+const amount:number|undefined=jsnq(typed,['slots',1]).$queryOne()?.amount;
+rows.$mutate(rows.where('label','===','a'),rows.update('label',s => s.toUpperCase()));
+void [firstLabel,liveLabel,amount];
+// @ts-expect-error invalid store tuple path
+jsnq(typed,['slots',2]);
+// @ts-expect-error invalid field on a row
+rows.where('amount','===',3);
+// @ts-expect-error label must be a string
+rows.where('label','===',true);
+// @ts-expect-error label must be a string
+rows.update('label',1);
+// @ts-expect-error result records are immutable
+rows.$query()[0]!.label='changed';
+// @ts-expect-error not an operator
+rows.$mutate('update');
