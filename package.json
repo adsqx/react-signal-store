@@ -1,7 +1,7 @@
 {
   "name": "@adsq/react-signal-store",
   "version": "0.1.0",
-  "private": true,
+  "publishConfig": { "access": "public", "registry": "https://registry.npmjs.org/" },
   "description": "Typed transactional snapshots and granular selectors for React external state",
   "type": "module",
   "license": "UNLICENSED",
