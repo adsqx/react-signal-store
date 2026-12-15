@@ -1,4 +1,4 @@
-# React Signal Store (local prototype)
+# React Signal Store
 
 A framework-appropriate React companion to Solid and Angular Signal Store.
 It keeps typed nested updates and batched commits, but reads through React's
@@ -44,8 +44,67 @@ function Cart() {
   undefined properties on serialization can alter selectors that inspect keys.
 - Use `@adsq/react-signal-store/core` for React-free scripts/server core code.
 
-This prototype does not implement the optional JSNQ or devtools entrypoints,
-the Solid/Angular named singleton registry, or RxJS interop. Its path API is
-deliberately tuples (including numeric array indexes) rather than dot strings.
+## Optional JSNQ
+
+Install the published `@adsq/jsnq@0.2.0` alongside the store to use
+`@adsq/react-signal-store/jsnq`. It is an optional peer, not bundled or
+imported by the root or core. No global bridge registration is needed.
+The adapter operates on the same store and transaction as the hooks.
+
+```tsx
+import {createReactSignalStore, useStoreSelector} from '@adsq/react-signal-store';
+import {jsnq} from '@adsq/react-signal-store/jsnq';
+
+const state = createReactSignalStore({
+  board: {rows: [{id: 1, active: true, score: 2}]}, changes: 0
+});
+const rows = jsnq(state, ['board', 'rows']);
+const active = rows.where('active', '===', true);
+const selection = rows.$liveQuery(active);
+
+function ActiveRows() {
+  const items = useStoreSelector(state, selection.select);
+  return <button onClick={() => state.batch(draft => {
+    draft.changes++;
+    rows.$mutate(active, rows.update('score', n => n + 1));
+  })}>{items.map(row => row.score).join(', ')}</button>;
+}
+```
+
+- Bind `jsnq(state)` to the root, or pass a typed tuple of keys and numeric
+  array indexes. Tuple keys are literal, not dot strings. Operators run
+  **relative to that branch** and use JSNQ's own path syntax and traversal.
+- `$query(...ops)` returns matching values, `$queryOne(...ops)` the first or
+  null. With no operators they read the branch as a list or its first value.
+  Query actions only affect an isolated projection. `$pipe(...ops)` gives
+  a detached JSNQ PipelineWrapper; use `.execute('count')` or
+  `.execute('all')` for native result nodes.
+- The branch's `where` and `update` check row field names and values.
+  Native operators such as `where`, `deleteElement` or `moveTo` from
+  `@adsq/jsnq` also work. JSNQ searches can match descendants. For deep
+  or shape-changing queries supply the result type, e.g.
+  `jsnq(state).$query<{id: number}>(active)`. Native operators do not
+  validate application schemas: use a predicate that selects the intended
+  records, and keep mutations compatible with the store's shape.
+- `$liveQuery` and `$liveQueryOne` provide stable snapshot selectors.
+  Create them once per store/filter or memoize in the component; recreate
+  them if the predicate's dependencies change. Outside React,
+  `const off = selection.subscribe((next, prev) => { /* ... */ })`
+  returns the cleanup function. No listeners are installed by a read.
+- `$mutate` runs synchronously. Reads expose the last committed version;
+  mutations inside a batch see earlier writes in that draft. Exceptions
+  abort the batch, including caught nested failures. Missing branches
+  produce empty reads and reject mutations. Keep callbacks synchronous and pure.
+  Unchanged branches retain their identity. Replacing the root container
+  kind is unsupported. Use `store.replace` for a new snapshot.
+
+This package does not implement devtools, a named singleton registry or RxJS interop.
+
+## Local verification
 
 `npm ci && npm run typecheck && npm test && npm run build`
+
+`npm run bench:jsnq` measures a 500-row in-memory workload, two warm-up
+rounds and seven measured rounds per case (median/min/max in µs per operation).
+It separates a query, cached selector, sibling write and one-row mutation
+with a subscribed selector. No rendering, network or browser timings.

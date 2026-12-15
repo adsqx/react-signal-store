@@ -84,3 +84,28 @@ test('a concurrent suspended render commits one version after an external transa
   await act(async()=>root.unmount());assert.equal(store.listenerCount(),0);close();
  }
 });
+
+test('JSNQ live selector mounts once, skips sibling writes and cleans up',async()=>{
+ const {jsnq}=await import('../src/jsnq.js');
+ const store=createReactSignalStore({board:{rows:[{id:1,score:2},{id:2,score:4}]},other:0});
+ const rows=jsnq(store,['board','rows']);
+ const find=rows.where('id','===',2);
+ const selected=rows.$liveQueryOne(find);
+ let renders=0;
+ function Score(){renders++;return <span>{useStoreSelector(store,selected.select)?.score}</span>;}
+ const {app,close}=dom();
+ const root=createRoot(app);
+ try{
+  await act(async()=>root.render(<StrictMode><Score/></StrictMode>));
+  assert.equal(app.textContent,'4');
+  assert.equal(store.listenerCount(),1);
+  const initial=renders;
+  await act(async()=>store.setValue(['other'],1));
+  assert.equal(renders,initial);
+  await act(async()=>rows.$mutate(find,rows.update('score',n=>n+3)));
+  assert.equal(app.textContent,'7');
+  assert.ok(renders>initial);
+ }finally{
+  await act(async()=>root.unmount());assert.equal(store.listenerCount(),0);close();
+ }
+});
