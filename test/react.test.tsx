@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {JSDOM} from 'jsdom';
+import {act, StrictMode, Suspense, startTransition, use, useState} from 'react';
+import {createRoot,hydrateRoot} from 'react-dom/client';
+import {renderToString} from 'react-dom/server';
+import {createReactSignalStore,useStoreSelector,useStorePath,useStore} from '../src/index.js';
+
+function dom(markup=''){
+ const win=new JSDOM('<div id="app">'+markup+'</div>').window;
+ const g=globalThis as unknown as Record<string,unknown>;
+ const keys=['window','document','IS_REACT_ACT_ENVIRONMENT'];
+ const old=Object.fromEntries(keys.map(k=>[k,Object.getOwnPropertyDescriptor(g,k)]));
+ Object.defineProperties(g,{window:{value:win,configurable:true},document:{value:win.document,configurable:true},
+  IS_REACT_ACT_ENVIRONMENT:{value:true,configurable:true}});
+ return {app:win.document.getElementById('app')!,close(){
+  win.close();for(const k of keys){const d=old[k];if(d)Object.defineProperty(g,k,d);else delete g[k];}
+ }};
+}
+
+test('React StrictMode cleans all subscriptions; selectors skip unrelated renders',async()=>{
+ const {app,close}=dom();
+ const store=createReactSignalStore({user:{name:'Ada'},counter:0});
+ let nameRenders=0,counterRenders=0,objectRenders=0;
+ let selected:Readonly<{name:string}>|undefined;
+ function Name(){nameRenders++;return <span>{useStorePath(store,['user','name'])}</span>;}
+ function Counter(){counterRenders++;return <span>{useStoreSelector(store,s=>s.counter)}</span>;}
+ function Alloc(){objectRenders++;const next=useStoreSelector(store,s=>({name:s.user.name}),(a,b)=>a.name===b.name);selected=next;return <span>{next.name}</span>;}
+ const root=createRoot(app);
+ try{
+  await act(async()=>root.render(<StrictMode><Name/><Counter/><Alloc/></StrictMode>));
+  assert.equal(store.listenerCount(),3);
+  const a=nameRenders,b=counterRenders,c=objectRenders,first=selected;
+  await act(async()=>store.setValue(['counter'],1));
+  assert.equal(app.textContent,'Ada1Ada');assert.equal(nameRenders,a);assert.ok(counterRenders>b);assert.equal(objectRenders,c);assert.equal(selected,first);
+  await act(async()=>store.setValue(['user','name'],'Lu'));
+  assert.equal(app.textContent,'Lu1Lu');assert.ok(nameRenders>a);assert.ok(objectRenders>c);
+ }finally{
+  await act(async()=>root.unmount());assert.equal(store.listenerCount(),0);close();
+ }
+});
+
+test('SSR snapshot hydrates without mismatch, then renders newer client state',async()=>{
+ const server=createReactSignalStore({counter:1});
+ const client=createReactSignalStore({counter:1});
+ function Read({store}:{store:typeof server}){return <span>{useStore(store).counter}</span>;}
+ assert.equal(renderToString(<Read store={server}/>),'<span>1</span>');
+ client.setValue(['counter'],2);
+ const {app,close}=dom(renderToString(<Read store={server}/>));
+ const errors:unknown[]=[];
+ let root:ReturnType<typeof hydrateRoot>|undefined;
+ try{
+  await act(async()=>{root=hydrateRoot(app,<Read store={client}/>,{onRecoverableError:e=>errors.push(e)});});
+  assert.equal(app.textContent,'2');assert.deepEqual(errors,[]);
+  assert.equal(client.listenerCount(),1);
+ }finally{
+  await act(async()=>root?.unmount());assert.equal(client.listenerCount(),0);close();
+ }
+});
+
+test('a concurrent suspended render commits one version after an external transaction',async()=>{
+ const {app,close}=dom();
+ const store=createReactSignalStore({left:0,right:0});
+ let resolve!:()=>void;
+ const gate=new Promise<void>(r=>{resolve=r;});
+ let showSlow!:()=>void;
+ function Slow(){use(gate);const state=useStore(store);return <b>{state.left}:{state.right}</b>;}
+ function Screen(){
+   const [slow,setSlow]=useState(false); showSlow=()=>setSlow(true);
+   const left=useStorePath(store,['left']);
+   const right=useStorePath(store,['right']);
+   return <><output>{left}:{right}</output>{slow&&<Slow/>}</>;
+ }
+ const root=createRoot(app);
+ try{
+  await act(async()=>root.render(<Suspense fallback={<i>loading</i>}><Screen/></Suspense>));
+  assert.equal(app.textContent,'0:0');
+  await act(async()=>{startTransition(()=>showSlow());});
+  await act(async()=>{store.transaction(d=>{d.left=4;d.right=4;});});
+  await act(async()=>resolve());
+  assert.equal(app.querySelector('output')?.textContent,'4:4');
+  assert.equal(app.querySelector('b')?.textContent,'4:4');
+ }finally{
+  await act(async()=>root.unmount());assert.equal(store.listenerCount(),0);close();
+ }
+});
