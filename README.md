@@ -39,10 +39,17 @@ function Cart() {
 }
 ```
 
-- `useStore` subscribes to the whole store. Select primitives or stable branch
-  references with `useStoreSelector`. Allocated results (e.g. filtered arrays)
-  can supply a pure custom equality. The official selector-aware external
-  store hook preserves the last equivalent selection across snapshots.
+- Use `useStorePath(store, tuple)` for a known field. The store indexes observed
+  paths: a write wakes changed ancestors and descendants, not sibling paths.
+  Unchanged references or primitive values are silent. For React-free listeners,
+  use `subscribeStorePath(store, tuple, notify)` and call the returned cleanup.
+  Arbitrary transactions and replacements compare only observed branches against
+  the new immutable snapshot; they can visit many paths if a shared parent changes.
+- `useStore` observes the whole store. General `useStoreSelector` and
+  `subscribeSelector` intentionally check every commit: a selector can read
+  different fields on its next call. Equality controls delivery and React
+  renders, not whether an arbitrary selector runs. Use a pure custom equality
+  for equivalent freshly allocated results.
 - `setValue(['cart', 0, 'count'], 2)` checks the value type; missing path
   parents throw. `useStorePath` can return undefined for missing indexes.
   Array edits use draft operations (e.g. `splice`) in a synchronous transaction.
@@ -76,7 +83,8 @@ npm install @adsq/jsnq@0.2.0
 ```
 
 ```tsx
-import {createReactSignalStore, useStoreSelector} from '@adsq/react-signal-store';
+import {useSyncExternalStore} from 'react';
+import {createReactSignalStore} from '@adsq/react-signal-store';
 import {jsnq} from '@adsq/react-signal-store/jsnq';
 
 const state = createReactSignalStore({
@@ -87,7 +95,7 @@ const active = rows.where('active', '===', true);
 const selection = rows.$liveQuery(active);
 
 function ActiveRows() {
-  const items = useStoreSelector(state, selection.select);
+  const items = useSyncExternalStore(selection.subscribe, selection.getSnapshot, selection.getServerSnapshot);
   return <button onClick={() => state.batch(draft => {
     draft.changes++;
     rows.$mutate(active, rows.update('score', n => n + 1));
@@ -115,6 +123,8 @@ function ActiveRows() {
   them if the predicate's dependencies change. Outside React,
   `const off = selection.subscribe((next, prev) => { /* ... */ })`
   returns the cleanup function. No listeners are installed by a read.
+  The live handle subscribes to its source branch only. Passing `selection.select`
+  to the generic selector hook remains supported but still checks every commit.
 - `$mutate` runs synchronously. Reads expose the last committed version;
   mutations inside a batch see earlier writes in that draft. Exceptions
   abort the batch, including caught nested failures. Missing branches
@@ -132,3 +142,10 @@ This package does not implement devtools, a named singleton registry or RxJS int
 rounds and seven measured rounds per case (median/min/max in µs per operation).
 It separates a query, cached selector, sibling write and one-row mutation
 with a subscribed selector. No rendering, network or browser timings.
+
+
+`npm run bench:notifications` reports global callback/selector evaluations,
+indexed notifications and committed React renders in a deterministic 128-row
+DOM fixture. It also reports five-round medians for 2,000 writes with 1,024
+observed paths, separately for known writes and arbitrary draft transactions.
+Render counts don't include browser paint or end-to-end UI latency.
