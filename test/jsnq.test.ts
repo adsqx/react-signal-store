@@ -121,3 +121,15 @@ test('live filters with captured values are isolated, with stable hydration snap
   assert.equal(count.getServerSnapshot(),initial);
   assert.equal(count.getSnapshot(),client);
 });
+
+test('mixed update and row removal commits once through the shared JSNQ engine', () => {
+  const store = seed(), rows = jsnq(store, path);
+  const old = store.getSnapshot();
+  const events: number[] = [];
+  const off = rows.$liveQuery().subscribe(value => events.push(value.length));
+  rows.$mutate(where('id', '===', 2), update('points', 7), deleteElement());
+  assert.deepEqual(rows.$query().map(row => row.id), [1]);
+  assert.deepEqual(events, [1]);
+  assert.equal(old.groups[0]!.rows[1]!.points, 1);
+  off();
+});
