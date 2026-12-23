@@ -2,6 +2,21 @@ import type { Immutable } from 'immer';
 import { asKey, asParent, isIndex, writeKey, type Key, type RecordShape } from '../internal/path.js';
 import { unwrap } from '../internal/views.js';
 
+// Validated snapshot arrays are dense. Spread avoids V8's generic frozen slice.
+export const shallowCopy = (parent: RecordShape) =>
+  (Array.isArray(parent) ? [...parent] : {...parent}) as RecordShape;
+
+// Callback assignments can embed other transaction handles in ordinary arrays
+// or records. The importer may preserve those links during the validation walk.
+export type Capture = (value: object, path: readonly string[]) => object | undefined;
+
+export function dataProperty(value: object, key: string): unknown {
+  const descriptor = Object.getOwnPropertyDescriptor(value, key);
+  if (!descriptor?.enumerable || !('value' in descriptor))
+    throw new TypeError('Store values must be enumerable data properties');
+  return descriptor.value;
+}
+
 /** Each store only trusts branches it has validated and frozen itself. */
 export function createSnapshots<S extends object>() {
   const owned = new WeakSet<object>();
@@ -11,12 +26,18 @@ export function createSnapshots<S extends object>() {
     return Object.freeze(value);
   }
 
-  function copy(input: unknown, mutable: boolean, ancestors?: Set<object>): unknown {
+  function copy(input: unknown, mutable: boolean, ancestors?: Set<object>,
+                capture?: Capture, path?: string[]): unknown {
     const value = unwrap(input);
     if (value === null || typeof value === 'string' || typeof value === 'boolean' || value === undefined) return value;
     if (typeof value === 'number' && Number.isFinite(value)) return value;
     if (typeof value !== 'object') throw new TypeError('Store values must be plain data and finite numbers');
     if (!mutable && owned.has(value)) return value;
+    if (value !== input) capture = undefined; // live views import by value
+    if (capture && path) {
+      const linked = capture(value, path);
+      if (linked) return linked;
+    }
     if (ancestors?.has(value)) throw new TypeError('Cyclic store state');
     const array = Array.isArray(value);
     const proto = Object.getPrototypeOf(value);
@@ -31,10 +52,9 @@ export function createSnapshots<S extends object>() {
       if (array && key === 'length') continue;
       if (typeof key !== 'string' || (array && !isIndex(key))) throw new TypeError('Invalid store state key');
       if (!array) asKey(key);
-      const descriptor = Object.getOwnPropertyDescriptor(value, key);
-      if (!descriptor?.enumerable || !('value' in descriptor))
-        throw new TypeError('Store values must be enumerable data properties');
-      out[key] = copy(descriptor.value, mutable, ancestors);
+      if (capture) (path ??= []).push(key);
+      out[key] = copy(dataProperty(value, key), mutable, ancestors, capture, path);
+      if (capture) path!.pop();
     }
     ancestors.delete(value);
     return mutable ? out : freeze(out);
@@ -45,8 +65,7 @@ export function createSnapshots<S extends object>() {
     return copy(value, false) as Immutable<S>;
   }
 
-  // Immer does not proxy freshly inserted objects. A later write in this batch
-  // must never modify the caller's object, even when the batch rolls back.
+  const adopt = (value: unknown, capture?: Capture) => copy(value, false, undefined, capture);
   const detach = (value: unknown) => copy(value, true);
 
   function writeDraft(draft: unknown, path: readonly Key[], input: unknown, array?: boolean) {
@@ -59,12 +78,11 @@ export function createSnapshots<S extends object>() {
       current = present ? parent[key] : undefined;
       if (!last) continue;
       const value = unwrap(input);
-      if (!present || !Object.is(current, value)) parent[key] = detach(value);
+      if (!present || !Object.is(current, value)) parent[key] = adopt(value);
     }
   }
 
   // Rebuild only the validated ancestors on the way back from the leaf.
-  // This avoids Immer proxies and temporary path stacks on single-field edits.
   function writeSnapshot(current: unknown, path: readonly Key[], input: unknown,
                          array?: boolean, index = 0): unknown {
     const last = index === path.length - 1;
@@ -75,12 +93,10 @@ export function createSnapshots<S extends object>() {
     const next = last ? unwrap(input) : writeSnapshot(previous, path, input, array, index + 1);
     if (present && Object.is(previous, next)) return current;
     const value = last ? copy(next, false) : next;
-    // Snapshot arrays are dense, plain and frozen. Spread copies their elements
-    // without the slow generic Array#slice path on frozen arrays in V8.
-    const updated = (Array.isArray(parent) ? [...parent] : {...parent}) as RecordShape;
+    const updated = shallowCopy(parent);
     updated[key] = value;
     return freeze(updated);
   }
 
-  return {root, detach, writeDraft, writeSnapshot};
+  return {root, freeze, adopt, detach, writeDraft, writeSnapshot};
 }

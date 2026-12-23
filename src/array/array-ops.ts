@@ -3,13 +3,21 @@ import { asParent, readKeys } from '../internal/path.js';
 const mutations = new Set(['copyWithin', 'fill', 'pop', 'push', 'reverse', 'shift', 'sort', 'splice', 'unshift']);
 export const isMutation = (key: string) => mutations.has(key);
 
+export function prepareInserts(method: string, args: unknown[], take: (value: unknown) => unknown) {
+  if (method === 'fill') args[0] = take(args[0]);
+  else if (method === 'splice' || method === 'push' || method === 'unshift') {
+    for (let i = method === 'splice' ? 2 : 0; i < args.length; i++) args[i] = take(args[i]);
+  }
+}
+
 export interface MutationHost {
   transaction(apply: (root: unknown) => void): void;
+  adopt(value: unknown): unknown;
   detach(value: unknown): unknown;
 }
 
 /** One native operation, one transaction. Detached inserts are safe to edit in
- * the same batch. Removed values outlive Immer's revocable draft proxies. */
+ * the same batch. Removed values outlive the revocable transaction handles. */
 export function mutateArray(host: MutationHost, path: readonly string[], receiver: object,
                             method: string, args: unknown[]): unknown {
   let result: unknown;
@@ -22,11 +30,12 @@ export function mutateArray(host: MutationHost, path: readonly string[], receive
       array.length = length;
       return;
     }
-    if (method === 'push' || method === 'unshift') args = args.map(host.detach);
-    else if (method === 'splice') {
-      for (let i = 2; i < args.length; i++) args[i] = host.detach(args[i]);
-    } else if (method === 'fill') args[0] = host.detach(args[0]);
-    const value = Reflect.apply(Reflect.get(Array.prototype, method), array, args);
+    // Resolve live handles before native shifts or truncation change their paths.
+    // These frozen imports are already owned when the transaction sees them.
+    prepareInserts(method, args, host.adopt);
+    const operation = array[method];
+    if (typeof operation !== 'function') throw new TypeError('Invalid array operation');
+    const value = Reflect.apply(operation, array, args);
     result = value === array ? receiver : host.detach(value);
   });
   return result;

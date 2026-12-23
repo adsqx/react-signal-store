@@ -1,11 +1,10 @@
-import { Immer, type Draft, type Immutable } from 'immer';
+import type { Draft, Immutable } from 'immer';
 import type { Key } from '../internal/path.js';
 import { createState } from '../proxy/state.js';
 import { createSnapshots } from './snapshots.js';
 import { createSubscriptions } from './subscriptions.js';
+import { editSnapshot } from './transaction.js';
 import type { ReactSignalStore } from './types.js';
-
-const immer = new Immer({autoFreeze: false});
 
 export function createReactSignalStore<S extends object>(initial: S): ReactSignalStore<S> {
   const snapshots = createSnapshots<S>();
@@ -27,16 +26,23 @@ export function createReactSignalStore<S extends object>(initial: S): ReactSigna
     }
   }
 
+  function fail(error?: unknown): never {
+    if (active) failed = true;
+    if (error !== undefined) throw error;
+    throw new TypeError('Unsupported store state operation. Use assignment or splice for array edits.');
+  }
+
   function transaction(mutate: (draft: Draft<S>) => void) {
     if (active) return invoke(mutate, active);
     failed = false;
-    const next = immer.produce(source.getSnapshot() as unknown as S, draft => {
+    const next = editSnapshot(source.getSnapshot() as object, snapshots, fail, root => {
+      const draft = root as Draft<S>;
       active = draft;
       try { invoke(mutate, draft); }
       finally { active = undefined; }
       if (failed) throw new Error('Store transaction rolled back after a nested failure');
     });
-    publish(snapshots.root(next));
+    publish(next.snapshot as Immutable<S>, undefined, next.changes);
   }
 
   function write(path: readonly Key[], input: unknown, array?: boolean) {
@@ -54,10 +60,9 @@ export function createReactSignalStore<S extends object>(initial: S): ReactSigna
     ...source,
     get state() {
       if (!state || Array.isArray(state) !== Array.isArray(current())) {
-        state = createState({current, write, transaction, detach: snapshots.detach, fail() {
-          if (active) failed = true;
-          throw new TypeError('Unsupported store state operation. Use assignment or splice for array edits.');
-        }});
+        state = createState({
+          current, write, transaction, adopt: snapshots.adopt, detach: snapshots.detach, fail: () => fail(),
+        });
       }
       return state as Draft<S>;
     },

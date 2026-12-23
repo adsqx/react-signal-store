@@ -1,3 +1,5 @@
+import { dataProperty } from './core/snapshots.js';
+import { transactionBranch } from './core/transaction.js';
 import { current, isDraft } from 'immer';
 import {
   PipelineWrapper, tryFastMutation, update, where,
@@ -65,27 +67,30 @@ const isTree = (value: unknown): value is Tree => value !== null && typeof value
 function reconcile(target: unknown, before: unknown, after: unknown, path: Key[],
                    write: (path: Key[], value: unknown) => void): void {
   if (Object.is(before, after)) return;
-  if (!isTree(before) || !isTree(after) || !isTree(target) || !isDraft(target)
+  if (!isTree(before) || !isTree(after) || !isTree(target) || (!transactionBranch(target) && !isDraft(target))
       || Array.isArray(before) !== Array.isArray(after)) {
     if (!path.length) throw new TypeError('JSNQ cannot change the root container type');
     write(path, after);
     return;
   }
   const array = Array.isArray(after);
+  const keys = Object.keys(after);
   if (array) {
-    if (Object.keys(after).length !== after.length) throw new TypeError('Expected a dense array');
+    if (keys.length !== after.length) throw new TypeError('Expected a dense array');
     if (Array.isArray(target) && target.length > after.length) target.length = after.length;
   } else {
     if (Object.getPrototypeOf(after) !== Object.prototype && Object.getPrototypeOf(after) !== null)
       throw new TypeError('Expected plain JSNQ data');
     for (const key of Object.keys(before)) if (!Object.hasOwn(after, key)) delete target[key];
   }
-  for (const key of Object.keys(after)) {
-    if (Object.hasOwn(before, key) && Object.is(before[key], after[key])) continue;
+  for (const key of keys) {
+    const next = dataProperty(after, key);
+    const present = Object.hasOwn(before, key);
+    if (present && Object.is(before[key], next)) continue;
     const segment = array ? Number(key) : key;
     const child = [...path, segment];
-    if (!Object.hasOwn(before, key)) write(child, after[key]);
-    else reconcile(target[key], before[key], after[key], child, write);
+    if (!present) write(child, next);
+    else reconcile(target[key], before[key], next, child, write);
   }
 }
 
@@ -104,8 +109,24 @@ export function jsnq<S extends object, const P extends StorePath<S> | readonly [
     store.transaction(draft => {
       const target = readKeys(draft, keys);
       if (target === undefined) throw new TypeError('Missing JSNQ branch');
-      const before = isDraft(target) ? current(target) : target;
-      const fast = tryFastMutation(before, ops, {collectAffectedPaths:false});
+      const branch = isTree(target) ? transactionBranch(target) : undefined;
+      const before = branch ? branch.snapshot() : isDraft(target) ? current(target) : target;
+      const fast = tryFastMutation(before, ops, {collectAffectedPaths: !!branch});
+      const write = store.setValue as (path: Key[], value: unknown) => void;
+      if (fast && fast.value === before) return;
+      // JSNQ reports a row followed by its fields for flat updates. Reconcile
+      // the complete touched row once, including effects of updater callbacks.
+      if (fast?.affectedPaths && Array.isArray(before) && Array.isArray(fast.value) &&
+          Array.isArray(target) && before.length === fast.value.length) {
+        let last = -1;
+        for (const relative of fast.affectedPaths) {
+          const index = Number.parseInt(relative, 10);
+          if (index === last) continue;
+          last = index;
+          reconcile(target[index], before[index], fast.value[index], [...path, index], write);
+        }
+        return;
+      }
       let after: unknown;
       if (fast) after = fast.value;
       else {
@@ -113,7 +134,7 @@ export function jsnq<S extends object, const P extends StorePath<S> | readonly [
         wrapper.execute('all');
         after = wrapper.data;
       }
-      reconcile(target, before, after, path, store.setValue as (path: Key[], value: unknown) => void);
+      reconcile(target, before, after, path, write);
     });
   }
 
