@@ -1,4 +1,5 @@
 import { Immer, type Draft, type Immutable } from 'immer';
+import { PathIndex } from './path-index.js';
 export type { Draft, Immutable } from 'immer';
 
 type Key = string | number;
@@ -37,6 +38,7 @@ export type PathValue<T, P extends readonly Key[]> = ResolvePath<T,P,true>;
 type WriteValue<T, P extends readonly Key[]> = ResolvePath<T,P,false>;
 
 type Listener = () => void;
+type PathSubscription = (path: readonly Key[], listener: Listener) => () => void;
 export type Equality<V> = (a: V, b: V) => boolean;
 const has = Object.hasOwn;
 const forbidden = new Set(['__proto__', 'prototype', 'constructor']);
@@ -64,6 +66,8 @@ export interface ReactSignalStore<S extends object> {
   readonly getSnapshot:()=>Immutable<S>;
   readonly getServerSnapshot:()=>Immutable<S>;
   readonly subscribe:(listener:Listener)=>()=>void;
+  /** Optional for existing store implementations; native stores index these paths. */
+  readonly subscribePath?:PathSubscription;
   readonly subscribeSelector:<V>(select:(state:Immutable<S>)=>V,listener:(value:V,previous:V)=>void,equals?:Equality<V>)=>()=>void;
   readonly transaction:(mutate:(draft:Draft<S>)=>void)=>void;
   readonly batch:ReactSignalStore<S>['transaction'];
@@ -73,6 +77,19 @@ export interface ReactSignalStore<S extends object> {
 }
 type RecordShape = Record<string,unknown>;
 const immer=new Immer({autoFreeze:false});
+
+/** Subscribe to exact own-path value changes, with a compatibility fallback for custom stores. */
+export function subscribeStorePath<S extends object>(store:ReactSignalStore<S>,path:readonly Key[],listener:Listener):()=>void {
+  if(store.subscribePath)return store.subscribePath(path,listener);
+  const keys=path.map(asKey);
+  let current=readPath(store.getSnapshot(),keys);
+  return store.subscribe(()=>{
+    const next=readPath(store.getSnapshot(),keys);
+    if(Object.is(current,next))return;
+    current=next;
+    listener();
+  });
+}
 
 export function createReactSignalStore<S extends object>(initial:S):ReactSignalStore<S>{
   const owned=new WeakSet<object>();
@@ -111,10 +128,15 @@ export function createReactSignalStore<S extends object>(initial:S):ReactSignalS
   const serverSnapshot=ownRoot(initial);
   let snapshot=serverSnapshot;
   let active:Draft<S>|undefined,failed=false;
-  const listeners=new Set<{run:Listener}>();
+  type Entry={run:Listener; order:number; active:boolean};
+  const listeners=new Set<Entry>();
+  const paths=new PathIndex<Entry>();
+  let order=0, activePaths=0;
+  let queued: Set<Entry>|undefined;
   let notifying=false,pending=false;
-  function publish(value:Immutable<S>){
+  function publish(value:Immutable<S>,knownPath?:readonly string[]){
     if(Object.is(value,snapshot))return;
+    if(activePaths)paths.collect(snapshot,value,queued??=new Set(),knownPath);
     snapshot=value;
     pending=true;
     if(notifying)return;
@@ -123,7 +145,11 @@ export function createReactSignalStore<S extends object>(initial:S):ReactSignalS
     try{
       while(pending){
         pending=false;
-        for(const entry of [...listeners])if(listeners.has(entry)){
+        const batch=queued?.size
+          ? [...listeners,...queued].sort((a,b)=>a.order-b.order)
+          : [...listeners];
+        queued=undefined;
+        for(const entry of batch)if(entry.active){
           try{entry.run();}catch(e){errors.push(e);}
         }
       }
@@ -131,9 +157,29 @@ export function createReactSignalStore<S extends object>(initial:S):ReactSignalS
     if(errors.length)throw new AggregateError(errors,'Store committed; one or more subscriptions threw');
   }
   const subscribe=(listener:Listener)=>{
-    const entry={run:listener};
+    const entry={run:listener,order:order++,active:true};
     listeners.add(entry);
-    return ()=>{listeners.delete(entry);};
+    return ()=>{entry.active=false;listeners.delete(entry);};
+  };
+  const subscribePath:PathSubscription=(path,listener)=>{
+    const keys=path.map(asKey);
+    let current=readPath(snapshot,keys);
+    // Compare again at delivery time: an earlier callback may publish reentrantly
+    // or restore the original value before this entry is reached.
+    const entry={order:order++,active:true,run(){
+      const value=readPath(snapshot,keys);
+      if(Object.is(current,value))return;
+      current=value;
+      listener();
+    }};
+    const detach=paths.add(keys,entry);
+    activePaths++;
+    return ()=>{
+      if(!entry.active)return;
+      entry.active=false;
+      activePaths--;
+      detach();
+    };
   };
   const transaction=(mutate:(draft:Draft<S>)=>void)=>{
     const invoke=(draft:Draft<S>)=>{
@@ -198,10 +244,10 @@ export function createReactSignalStore<S extends object>(initial:S):ReactSignalS
       owned.add(copy);
       next=copy;
     }
-    publish(next as Immutable<S>);
+    publish(next as Immutable<S>,keys);
   };
   return {
-    getSnapshot:()=>snapshot, getServerSnapshot:()=>serverSnapshot, subscribe, transaction, batch:transaction,
+    getSnapshot:()=>snapshot, getServerSnapshot:()=>serverSnapshot, subscribe, subscribePath, transaction, batch:transaction,
     subscribeSelector(select,listener,equals=Object.is){
       let current=select(snapshot);
       return subscribe(()=>{
@@ -217,6 +263,6 @@ export function createReactSignalStore<S extends object>(initial:S):ReactSignalS
       if(active){failed=true;throw new Error('Use mutations on the draft inside a transaction');}
       publish(ownRoot(value));
     },
-    listenerCount:()=>listeners.size,
+    listenerCount:()=>listeners.size+activePaths,
   };
 }

@@ -3,7 +3,7 @@ import {
   PipelineWrapper, tryFastMutation, update, where,
   type JsonLike, type JsonOperator, type OperatorFor, type SearchResultNode,
 } from '@adsq/jsnq';
-import { readPath, type ReactSignalStore, type StorePath, type Immutable, type PathValue } from './core.js';
+import { readPath, subscribeStorePath, type ReactSignalStore, type StorePath, type Immutable, type PathValue } from './core.js';
 
 type Key = string | number;
 type Row<T> = T extends readonly (infer R)[] ? R : NonNullable<T>;
@@ -51,7 +51,16 @@ function live<S extends object, V>(store: ReactSignalStore<S>, path: readonly Ke
   return {
     select, getSnapshot: () => select(store.getSnapshot()),
     getServerSnapshot: () => (initial ??= {result: select(store.getServerSnapshot())}).result,
-    subscribe: listener => store.subscribeSelector(select, listener),
+    subscribe(listener) {
+      let previous=select(store.getSnapshot());
+      return subscribeStorePath(store,path,()=>{
+        const value=select(store.getSnapshot());
+        if(Object.is(previous,value))return;
+        const old=previous;
+        previous=value;
+        listener(value,old);
+      });
+    },
   };
 }
 

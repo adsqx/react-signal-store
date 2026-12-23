@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {JSDOM} from 'jsdom';
-import {act, StrictMode, Suspense, startTransition, use, useState} from 'react';
+import {act, StrictMode, Suspense, startTransition, use, useLayoutEffect, useState} from 'react';
 import {createRoot,hydrateRoot} from 'react-dom/client';
 import {renderToString} from 'react-dom/server';
 import {createReactSignalStore,useStoreSelector,useStorePath,useStore} from '../src/index.js';
@@ -107,5 +107,69 @@ test('JSNQ live selector mounts once, skips sibling writes and cleans up',async(
   assert.ok(renders>initial);
  }finally{
   await act(async()=>root.unmount());assert.equal(store.listenerCount(),0);close();
+ }
+});
+
+test('indexed hook notifications and React commits scale with changed paths, not mounted widgets',async()=>{
+ const {app,close}=dom();
+ const count=128;
+ const store=createReactSignalStore({rows:Array.from({length:count},()=>({value:0})),control:0});
+ const global=store.subscribe, index=store.subscribePath!;
+ let globalCallbacks=0,indexedCallbacks=0,committed=0,genericEvaluations=0;
+ Object.defineProperties(store,{
+  subscribe:{value:(listener:()=>void)=>global(()=>{globalCallbacks++;listener();})},
+  subscribePath:{value:(path:readonly (string|number)[],listener:()=>void)=>index(path,()=>{indexedCallbacks++;listener();})},
+ });
+ function Row({row}:{row:number}){
+  const value=useStorePath(store,['rows',row,'value']);
+  useLayoutEffect(()=>{committed++;});
+  return <span data-row={row}>{value}</span>;
+ }
+ function Arbitrary(){
+  const value=useStoreSelector(store,state=>{genericEvaluations++;return state.rows[state.control]!.value;});
+  return <output>{value}</output>;
+ }
+ const root=createRoot(app);
+ try{
+  await act(async()=>root.render(<><Arbitrary/>{Array.from({length:count},(_,row)=><Row key={row} row={row}/>)}</>));
+  assert.equal(store.listenerCount(),count+1);
+  globalCallbacks=indexedCallbacks=committed=genericEvaluations=0;
+  await act(async()=>store.setValue(['rows',17,'value'],5));
+  assert.deepEqual({globalCallbacks,indexedCallbacks,committed},{globalCallbacks:1,indexedCallbacks:1,committed:1});
+  assert.ok(genericEvaluations>0);
+  assert.equal(app.querySelector('[data-row="17"]')?.textContent,'5');
+  assert.equal(app.querySelector('output')?.textContent,'0');
+  // A dynamic selector may switch dependencies based on root data; don't infer paths for it.
+  await act(async()=>store.setValue(['control'],17));
+  assert.equal(app.querySelector('output')?.textContent,'5');
+  await act(async()=>store.setValue(['rows',17,'value'],6));
+  assert.equal(app.querySelector('output')?.textContent,'6');
+ }finally{
+  await act(async()=>root.unmount());assert.equal(store.listenerCount(),0);close();
+ }
+});
+
+test('changing a hook tuple resubscribes exactly once and initial server value hydrates',async()=>{
+ const store=createReactSignalStore({rows:[{value:1},{value:2}]});
+ function Cell({index}:{index:number}){return <span>{useStorePath(store,['rows',index,'value'])}</span>;}
+ const markup=renderToString(<Cell index={0}/>);
+ assert.equal(markup,'<span>1</span>');
+ store.setValue(['rows',0,'value'],3);
+ const {app,close}=dom(markup);
+ const errors:unknown[]=[];
+ let root:ReturnType<typeof hydrateRoot>|undefined;
+ try{
+  await act(async()=>{root=hydrateRoot(app,<Cell index={0}/>,{onRecoverableError:e=>errors.push(e)});});
+  assert.deepEqual(errors,[]);
+  assert.equal(app.textContent,'3');
+  await act(async()=>root!.render(<Cell index={1}/>));
+  assert.equal(store.listenerCount(),1);
+  assert.equal(app.textContent,'2');
+  await act(async()=>store.setValue(['rows',0,'value'],4));
+  assert.equal(app.textContent,'2');
+  await act(async()=>store.setValue(['rows',1,'value'],7));
+  assert.equal(app.textContent,'7');
+ }finally{
+  await act(async()=>root?.unmount());assert.equal(store.listenerCount(),0);close();
  }
 });
