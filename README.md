@@ -138,7 +138,7 @@ imported by the root or core. No global bridge registration is needed.
 The adapter operates on the same store and transaction as the hooks.
 
 ```sh
-npm install 'git+https://github.com/adsqx/jsnq.git#b5f3abded34f9a27551314d6e755a74c624caf68'
+npm install 'git+https://github.com/adsqx/jsnq.git#304ed864b2b745facb0048cce5aa944b21adeeea'
 ```
 
 ```tsx

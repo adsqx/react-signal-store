@@ -30,7 +30,7 @@
   "peerDependencies": {"react": "^18.0.0 || ^19.0.0", "@adsq/jsnq": "^0.2.1"},
   "peerDependenciesMeta": {"@adsq/jsnq": {"optional": true}},
   "devDependencies": {
-    "@adsq/jsnq": "git+https://github.com/adsqx/jsnq.git#b5f3abded34f9a27551314d6e755a74c624caf68",
+    "@adsq/jsnq": "git+https://github.com/adsqx/jsnq.git#304ed864b2b745facb0048cce5aa944b21adeeea",
     "@types/jsdom": "^27.0.0",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
