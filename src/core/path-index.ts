@@ -1,5 +1,13 @@
 import { childValue, type Key } from '../internal/path.js';
 
+// A branch with no direct assignments can only have changed through one
+// of its visited children. Retain the base identity to detect moved handles.
+export interface BranchChanges {
+  readonly original: object;
+  readonly direct: boolean;
+  readonly children?: ReadonlyMap<string, BranchChanges>;
+}
+
 interface Node<E> {
   parent?: Node<E>;
   key?: string;
@@ -31,14 +39,24 @@ export class PathIndex<E> {
     };
   }
 
-  collect(before: unknown, after: unknown, target: Set<E>, knownPath?: readonly Key[]) {
+  collect(before: unknown, after: unknown, target: Set<E>, knownPath?: readonly Key[], changes?: BranchChanges) {
     // An arbitrary transaction/replacement may change several branches. Walk only
     // observed leaves below changed references; never inspect unobserved values.
-    const all = (node: Node<E>, prev: unknown, next: unknown): void => {
+    const all = (node: Node<E>, prev: unknown, next: unknown, hint?: BranchChanges): void => {
       if (Object.is(prev, next)) return;
       if (node.entries) for (const e of node.entries) target.add(e);
-      if (node.children) for (const [k, child] of node.children)
-        all(child, childValue(prev, k), childValue(next, k));
+      if (!node.children) return;
+      const verified = hint?.original === prev ? hint : undefined;
+      const visited = verified?.children;
+      if (visited && !verified?.direct && visited.size < node.children.size) {
+        for (const [k, nested] of visited) {
+          const child = node.children.get(k);
+          if (child) all(child, childValue(prev, k), childValue(next, k), nested);
+        }
+      } else {
+        for (const [k, child] of node.children)
+          all(child, childValue(prev, k), childValue(next, k), visited?.get(k));
+      }
     };
 
     let node = this.root;
@@ -58,6 +76,6 @@ export class PathIndex<E> {
       before = childValue(before, key);
       after = childValue(after, key);
     }
-    all(node, before, after);
+    all(node, before, after, changes);
   }
 }

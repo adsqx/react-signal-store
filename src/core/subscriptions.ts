@@ -1,6 +1,6 @@
 import type { Immutable } from 'immer';
 import { asKey, readKeys, type Key } from '../internal/path.js';
-import { PathIndex } from './path-index.js';
+import { PathIndex, type BranchChanges } from './path-index.js';
 import type { Listener, PathSubscription, StoreSource } from './types.js';
 
 /** Custom stores without an index can still subscribe to exact path changes. */
@@ -31,9 +31,9 @@ export function createSubscriptions<S extends object>(initial: Immutable<S>) {
   let queued: Set<Entry> | undefined;
   let notifying = false, pending = false;
 
-  function publish(value: Immutable<S>, knownPath?: readonly Key[]) {
+  function publish(value: Immutable<S>, knownPath?: readonly Key[], changes?: BranchChanges) {
     if (Object.is(value, snapshot)) return;
-    if (activePaths) paths.collect(snapshot, value, queued ??= new Set(), knownPath);
+    if (activePaths) paths.collect(snapshot, value, queued ??= new Set(), knownPath, changes);
     snapshot = value;
     if (!listeners.size && !queued?.size) return;
     pending = true;

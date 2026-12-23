@@ -13,8 +13,8 @@
     "./core": {"types": "./dist/core.d.ts","import": "./dist/core.js"}
   },
   "scripts": {
-    "bench:pipeline": "node --conditions=browser ../jsnq/bench/pipeline.mjs react:react=.",
-    "bench:size": "node ../jsnq/bench/sizes.mjs react:react=.",
+    "bench:pipeline": "node --conditions=browser ../jsnq/bench/pipeline.mjs --require-jsnq=declared react:react=.",
+    "bench:size": "node ../jsnq/bench/sizes.mjs --require-jsnq=declared react:react=.",
     "build": "tsc -p tsconfig.build.json",
     "prepare": "npm run build",
     "typecheck": "tsc --noEmit",
@@ -30,7 +30,7 @@
   "peerDependencies": {"react": "^18.0.0 || ^19.0.0", "@adsq/jsnq": "^0.2.1"},
   "peerDependenciesMeta": {"@adsq/jsnq": {"optional": true}},
   "devDependencies": {
-    "@adsq/jsnq": "git+https://github.com/adsqx/jsnq.git#45ab83de1b8fdb9d8f2fc75d1db2367f9fa70a38",
+    "@adsq/jsnq": "git+https://github.com/adsqx/jsnq.git#b5f3abded34f9a27551314d6e755a74c624caf68",
     "@types/jsdom": "^27.0.0",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",

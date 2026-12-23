@@ -95,8 +95,9 @@ store.batch(state => {
   paths: a write wakes changed ancestors and descendants, not sibling paths.
   Unchanged references or primitive values are silent. For React-free listeners,
   use `subscribeStorePath(store, tuple, notify)` and call the returned cleanup.
-  Arbitrary transactions and replacements compare only observed branches against
-  the new immutable snapshot; they can visit many paths if a shared parent changes.
+  During a batch, the index can use visited keys to skip untouched subscribers.
+  Replacing a branch, moving a row or changing an array's length falls back to
+  comparing the observed children where necessary.
 - `useStore` observes the whole store. General `useStoreSelector` and
   `subscribeSelector` intentionally check every commit: a selector can read
   different fields on its next call. Equality controls delivery and React
@@ -107,11 +108,16 @@ store.batch(state => {
   Array length is a valid read path, e.g. `useStorePath(store, ['cart', 'length'])`.
 - Subscribers observe only the committed snapshot. Nested writes share a
   single transaction. An exception (even a caught nested failure) rolls back;
-  async callbacks aren't supported. Use `store.state.row = external` or
-  `store.setValue(path, external)` if a batch also edits the inserted subtree.
-  Both make an isolated mutable copy.
-  Immer itself does not draft a direct assignment like `draft.row = external`
-  during that batch, so do not edit that external object through the draft.
+  async callbacks aren't supported. A direct assignment in a batch such as
+  `state.row = external` also copies the input before the next
+  edit. Rollback leaves the caller's object unchanged.
+- The callback argument to `batch` and `transaction` is a revocable JSON view.
+  A saved callback row follows that object through a reorder. A saved
+  `store.state.rows[i]` follows the index. Only the live state handle works
+  after the callback returns. The TypeScript `Draft` and `Immutable` exports
+  remain compatible. The native callback uses the store's own proxy, so
+  Immer runtime helpers such as `current` and `isDraft` do not apply to it.
+  Keep a previous `getSnapshot()` to compare committed versions.
   Listener failures don't roll back a committed write. Other subscribers
   are still notified.
 - Plain data objects/dense arrays only. The store owns frozen snapshots and
@@ -132,7 +138,7 @@ imported by the root or core. No global bridge registration is needed.
 The adapter operates on the same store and transaction as the hooks.
 
 ```sh
-npm install 'git+https://github.com/adsqx/jsnq.git#45ab83de1b8fdb9d8f2fc75d1db2367f9fa70a38'
+npm install 'git+https://github.com/adsqx/jsnq.git#b5f3abded34f9a27551314d6e755a74c624caf68'
 ```
 
 ```tsx
@@ -191,6 +197,9 @@ This package does not implement devtools, a named singleton registry or RxJS int
 
 - `src/core.ts` exports the React-free API. `src/core/` owns transactions,
   frozen snapshots, subscriptions, the observed path index and public types.
+  `transaction.ts` copies a branch on its first edit and freezes only changed
+  containers at commit or a JSNQ checkpoint. Writing to a wide array still
+  copies its slots once, while unchanged rows retain their identity.
 - `src/proxy/state.ts` handles live JSON access. `src/array/array-ops.ts`
   groups native mutations into transactions. Both reuse the store's validation
   and commit logic. `src/internal/` handles literal paths and view unwrapping.
@@ -217,17 +226,22 @@ Render counts don't include browser paint or end-to-end UI latency.
 ## Stage benchmarks
 
 The three stores use one [JSNQ benchmark runner](https://github.com/adsqx/jsnq/tree/main/bench).
-Check out JSNQ at `../jsnq` next to this repository. From the store checkout run
+Check out the current JSNQ `main` at `../jsnq` next to this repository.
+Tests and benchmarks use the full Git SHA in `devDependencies` and the lockfiles.
+Use `npm ci` with lifecycle scripts enabled so the Git dependency builds from source.
+The two benchmark commands check the Git declaration against both the npm lock and
+the installation record in `node_modules` before measuring. From the store checkout run
 
 ```sh
 npm ci
 npm run --silent bench:pipeline -- --quick --stage=state --stage=state-cached
+npm run --silent bench:pipeline -- --quick --stage=batch-sparse --stage=batch-repeat --rows=512 --writes=8 --observers=64
 npm run --silent bench:pipeline -- --stage=notify --rows=512 --observers=64 --profile --jsonl
 npm ci --prefix ../jsnq/bench
 npm run --silent bench:pipeline -- --quick --compare
 npm run --silent bench:size
 ```
 
-The first two measurements require only the checkout and the built store. The last two use
+The store-only measurements require only the checkout and the built store. The last two use
 the separate comparison dependencies. The JSON report includes round medians, p95, projection counts for notifications, and optional V8 self-time samples.
 These are store operations. To measure a component, profile its rendering separately.

@@ -133,3 +133,26 @@ test('mixed update and row removal commits once through the shared JSNQ engine',
   assert.equal(old.groups[0]!.rows[1]!.points, 1);
   off();
 });
+
+test('JSNQ rejects nested accessor updates without reading them', () => {
+  const store = seed(), rows = jsnq(store, path);
+  const old = store.getSnapshot();
+  let called = false;
+  const meta = {get n() {called = true; return 100;}};
+  assert.throws(() => rows.$mutate(rows.where('id','===',2), rows.update('meta', meta)), /data properties/);
+  assert.equal(called, false);
+  assert.equal(store.getSnapshot(), old);
+});
+
+test('one flat update keeps changes outside the named field on the same touched row', () => {
+  const store = createReactSignalStore({rows: [{id:1,n:1,label:'one'},{id:2,n:3,label:'two'}]});
+  const old = store.getSnapshot();
+  const rows = jsnq(store, ['rows']);
+  rows.$mutate(where('id', '===', 2), update('n', (n: number, item: {label:string}) => {
+    item.label = 'edited';
+    return n + 4;
+  }));
+  assert.deepEqual(store.getSnapshot().rows[1], {id: 2, n: 7, label: 'edited'});
+  assert.equal(store.getSnapshot().rows[0], old.rows[0]);
+  assert.equal(old.rows[1]!.label, 'two');
+});
