@@ -1,8 +1,8 @@
 # React Signal Store
 
-A framework-appropriate React companion to Solid and Angular Signal Store.
-It keeps typed nested updates and batched commits, but reads through React's
-external-store hooks, not a mutable render-time signal proxy.
+Use `store.state` to edit typed JSON in event handlers. React renders from
+immutable snapshots through `useSyncExternalStore`. Solid and Angular Signal
+Store use the same `state` and `batch(state => …)` write syntax.
 
 ## Install from npm
 
@@ -22,7 +22,30 @@ Replace `STORE_SHA` with a reviewed commit. Git installs build via `prepare` and
 npm install 'git+https://github.com/adsqx/react-signal-store.git#STORE_SHA'
 ```
 
+## Shared JSON write API
+
+The source version exports the same `createStore` factory in Angular, React and Solid.
+Each call creates an independent instance. Read in a component with `useStorePath(api, ['user', 'name'])`. Use `api.getSnapshot()` outside React.
+
+```ts
+import { createStore } from '@adsq/react-signal-store';
+
+const api = createStore({ user: { name: 'Ann', tags: [] as string[] } });
+api.state.user.name = 'Ada';
+api.batch(state => {
+  state.user.tags.push('admin');
+  state.user.name = 'Ada Lovelace';
+});
+```
+
+Use the live, untracked `state` view for writes. Reads that drive rendering use the framework's
+reactive API. The write syntax is shared. React rolls back failed batches, while Angular and Solid
+flush edits already made in a batch.
+
 ## Quick start
+
+The examples use the current source checkout. The older 0.1.0 release supports
+`setValue` and `batch` but predates `store.state` and the path index.
 
 ```tsx
 import {createReactSignalStore, useStoreSelector, useStorePath} from '@adsq/react-signal-store';
@@ -32,12 +55,41 @@ const store = createReactSignalStore({user: {name: 'Ada'}, cart: [{count: 1}]});
 function Cart() {
   const name = useStorePath(store, ['user', 'name']);
   const count = useStoreSelector(store, s => s.cart[0]?.count ?? 0);
-  return <button onClick={() => store.batch(draft => {
-    draft.cart[0]!.count++;
-    draft.user.name = 'Ada Lovelace';
-  })}>{name}: {count}</button>;
+  return <button onClick={() => { store.state.cart[0]!.count++; }}>
+    {name}: {count}
+  </button>;
 }
 ```
+
+## Editing JSON
+
+```ts
+store.state.user.name = 'Ada Lovelace';
+store.state.cart.push({count: 2});
+store.batch(state => {
+  state.cart[0]!.count++;
+  state.cart.splice(1, 1);
+});
+```
+
+- A property write uses the same path index and immutable update as
+  `store.setValue(['user', 'name'], value)`. The store creates the live proxy
+  only on first access. Use it outside render. It reads the current transaction,
+  creates no subscriptions and keeps literal keys such as `state['a.b']` intact.
+- A saved handle such as `const row = store.state.cart[0]!` follows index zero
+  after reordering. Read `store.getSnapshot().cart[0]` to retain the old value.
+  A handle whose own path disappears or switches between object and array throws
+  on access. Reacquire it through `store.state` after changing the shape.
+- Array mutators commit once per call. Removed values are detached. Use
+  `splice` to remove elements, `push` to extend and `length` to truncate.
+  Sparse writes, index deletion, descriptor changes and prototype changes throw.
+  Optional object fields support `delete`. Group multiple edits in `batch`.
+- `state` and the batch argument are deep writable versions of your schema,
+  including readonly arrays and tuples. Narrow discriminated unions before
+  editing variant fields. With `setValue`, replace a union in full to change
+  its discriminant. Tuple paths support eight segments by default.
+
+## React reads and commits
 
 - Use `useStorePath(store, tuple)` for a known field. The store indexes observed
   paths: a write wakes changed ancestors and descendants, not sibling paths.
@@ -52,15 +104,16 @@ function Cart() {
   for equivalent freshly allocated results.
 - `setValue(['cart', 0, 'count'], 2)` checks the value type; missing path
   parents throw. `useStorePath` can return undefined for missing indexes.
-  Array edits use draft operations (e.g. `splice`) in a synchronous transaction.
+  Array length is a valid read path, e.g. `useStorePath(store, ['cart', 'length'])`.
 - Subscribers observe only the committed snapshot. Nested writes share a
   single transaction. An exception (even a caught nested failure) rolls back;
-  async callbacks aren't supported. Use nested `store.setValue(path, external)`
-  if a batch also edits the inserted subtree: it makes an isolated mutable copy.
+  async callbacks aren't supported. Use `store.state.row = external` or
+  `store.setValue(path, external)` if a batch also edits the inserted subtree.
+  Both make an isolated mutable copy.
   Immer itself does not draft a direct assignment like `draft.row = external`
   during that batch, so do not edit that external object through the draft.
-  Listener failures don't roll back a
-  committed write; other subscribers are still notified.
+  Listener failures don't roll back a committed write. Other subscribers
+  are still notified.
 - Plain data objects/dense arrays only. The store owns frozen snapshots and
   copies external objects on insertion, retaining unchanged branches. Cycles,
   accessors, class instances, nonfinite numbers and unsafe keys are rejected.
@@ -73,13 +126,13 @@ function Cart() {
 
 ## Optional JSNQ
 
-Install the published `@adsq/jsnq@0.2.0` alongside the store to use
+For the source revision, install the pinned JSNQ 0.2.1 build to use
 `@adsq/react-signal-store/jsnq`. It is an optional peer, not bundled or
 imported by the root or core. No global bridge registration is needed.
 The adapter operates on the same store and transaction as the hooks.
 
 ```sh
-npm install @adsq/jsnq@0.2.0
+npm install 'git+https://github.com/adsqx/jsnq.git#45ab83de1b8fdb9d8f2fc75d1db2367f9fa70a38'
 ```
 
 ```tsx
@@ -134,6 +187,17 @@ function ActiveRows() {
 
 This package does not implement devtools, a named singleton registry or RxJS interop.
 
+## Source layout
+
+- `src/core.ts` exports the React-free API. `src/core/` owns transactions,
+  frozen snapshots, subscriptions, the observed path index and public types.
+- `src/proxy/state.ts` handles live JSON access. `src/array/array-ops.ts`
+  groups native mutations into transactions. Both reuse the store's validation
+  and commit logic. `src/internal/` handles literal paths and view unwrapping.
+- `src/hooks.ts` connects snapshots to React. `src/jsnq.ts` is the optional
+  pipeline adapter. Both accept the structural `StoreSource<S>` contract for
+  custom implementations without a live proxy or a native path index.
+
 ## Local verification
 
 `npm ci && npm run typecheck && npm test && npm run build`
@@ -149,3 +213,21 @@ indexed notifications and committed React renders in a deterministic 128-row
 DOM fixture. It also reports five-round medians for 2,000 writes with 1,024
 observed paths, separately for known writes and arbitrary draft transactions.
 Render counts don't include browser paint or end-to-end UI latency.
+
+## Stage benchmarks
+
+The three stores use one [JSNQ benchmark runner](https://github.com/adsqx/jsnq/tree/main/bench).
+Check out JSNQ at `../jsnq` next to this repository. From the store checkout run
+
+```sh
+npm ci
+npm run --silent bench:pipeline -- --quick --stage=state --stage=state-cached
+npm run --silent bench:pipeline -- --stage=notify --rows=512 --observers=64 --profile --jsonl
+npm ci --prefix ../jsnq/bench
+npm run --silent bench:pipeline -- --quick --compare
+npm run --silent bench:size
+```
+
+The first two measurements require only the checkout and the built store. The last two use
+the separate comparison dependencies. The JSON report includes round medians, p95, projection counts for notifications, and optional V8 self-time samples.
+These are store operations. To measure a component, profile its rendering separately.
