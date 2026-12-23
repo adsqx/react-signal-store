@@ -3,9 +3,10 @@ import {
   PipelineWrapper, tryFastMutation, update, where,
   type JsonLike, type JsonOperator, type OperatorFor, type SearchResultNode,
 } from '@adsq/jsnq';
-import { readPath, subscribeStorePath, type ReactSignalStore, type StorePath, type Immutable, type PathValue } from './core.js';
+import type { StoreSource, StorePath, Immutable, PathValue } from './core.js';
+import { onChange, subscribeStorePath } from './core/subscriptions.js';
+import { asKey, readKeys, type Key } from './internal/path.js';
 
-type Key = string | number;
 type Row<T> = T extends readonly (infer R)[] ? R : NonNullable<T>;
 type PipelineOp = Parameters<PipelineWrapper['pipeline']>[number];
 export type JsnqOperator = JsonOperator | PipelineOp;
@@ -33,13 +34,13 @@ function results(value: unknown, ops: JsnqOperator[], first: boolean): unknown {
   return Object.freeze((wrapper.execute('all') as SearchResultNode[]).map(node => node.data));
 }
 
-function live<S extends object, V>(store: ReactSignalStore<S>, path: readonly Key[],
+function live<S extends object, V>(store: StoreSource<S>, path: readonly string[],
                                     run: (branch: unknown) => V): LiveQuery<S, V> {
   // Retain results by immutable branch identity, including when alternating SSR and client reads.
   const cache = new WeakMap<object, V>();
   let primitive: {value: unknown; result: V} | undefined;
   const select = (state: Immutable<S>) => {
-    const branch = readPath(state, path);
+    const branch = readKeys(state, path);
     if (branch !== null && typeof branch === 'object') {
       if (!cache.has(branch)) cache.set(branch, run(branch));
       return cache.get(branch)!;
@@ -48,19 +49,11 @@ function live<S extends object, V>(store: ReactSignalStore<S>, path: readonly Ke
     return primitive.result;
   };
   let initial: {result: V} | undefined;
+  const getSnapshot = () => select(store.getSnapshot());
   return {
-    select, getSnapshot: () => select(store.getSnapshot()),
+    select, getSnapshot,
     getServerSnapshot: () => (initial ??= {result: select(store.getServerSnapshot())}).result,
-    subscribe(listener) {
-      let previous=select(store.getSnapshot());
-      return subscribeStorePath(store,path,()=>{
-        const value=select(store.getSnapshot());
-        if(Object.is(previous,value))return;
-        const old=previous;
-        previous=value;
-        listener(value,old);
-      });
-    },
+    subscribe: listener => subscribeStorePath(store, path, onChange(getSnapshot, listener)),
   };
 }
 
@@ -98,17 +91,18 @@ function reconcile(target: unknown, before: unknown, after: unknown, path: Key[]
 
 /** Bind to one existing store and one tuple path. No registry or additional store instance. */
 export function jsnq<S extends object, const P extends StorePath<S> | readonly [] = readonly []>(
-  store: ReactSignalStore<S>, at?: P,
+  store: StoreSource<S>, at?: P,
 ) {
   type Item = Row<PathValue<S, P>>;
   type Field = keyof Item & string;
   const path: Key[] = at ? [...at] : [];
-  const read = () => readPath(store.getSnapshot(), path);
+  const keys = path.map(asKey);
+  const read = () => readKeys(store.getSnapshot(), keys);
 
   function $mutate(...ops: JsnqOperator[]) {
     if (!ops.length) return;
     store.transaction(draft => {
-      const target = readPath(draft, path);
+      const target = readKeys(draft, keys);
       if (target === undefined) throw new TypeError('Missing JSNQ branch');
       const before = isDraft(target) ? current(target) : target;
       const fast = tryFastMutation(before, ops, {collectAffectedPaths:false});
@@ -137,10 +131,10 @@ export function jsnq<S extends object, const P extends StorePath<S> | readonly [
       return results(read(), ops, true) as Immutable<R> | null;
     },
     $liveQuery<R = Item>(...ops: JsnqOperator[]) {
-      return live(store, path, branch => results(branch, ops, false) as readonly Immutable<R>[]);
+      return live(store, keys, branch => results(branch, ops, false) as readonly Immutable<R>[]);
     },
     $liveQueryOne<R = Item>(...ops: JsnqOperator[]) {
-      return live(store, path, branch => results(branch, ops, true) as Immutable<R> | null);
+      return live(store, keys, branch => results(branch, ops, true) as Immutable<R> | null);
     },
     $pipe(...ops: JsnqOperator[]) { return pipeline(read(), ops, true); },
     $mutate,

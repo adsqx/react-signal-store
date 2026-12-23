@@ -13,6 +13,8 @@
     "./core": {"types": "./dist/core.d.ts","import": "./dist/core.js"}
   },
   "scripts": {
+    "bench:pipeline": "node --conditions=browser ../jsnq/bench/pipeline.mjs react:react=.",
+    "bench:size": "node ../jsnq/bench/sizes.mjs react:react=.",
     "build": "tsc -p tsconfig.build.json",
     "prepare": "npm run build",
     "typecheck": "tsc --noEmit",

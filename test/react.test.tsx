@@ -173,3 +173,35 @@ test('changing a hook tuple resubscribes exactly once and initial server value h
   await act(async()=>root?.unmount());assert.equal(store.listenerCount(),0);close();
  }
 });
+
+test('state writes update indexed React reads and keep the initial server snapshot', async () => {
+  const {app, close} = dom();
+  const store = createReactSignalStore({cart: [{n: 1}], unrelated: 0});
+  let renders = 0;
+  function Cart() {
+    renders++;
+    const count = useStorePath(store, ['cart', 0, 'n']);
+    const size = useStorePath(store, ['cart', 'length']);
+    return <span>{count}/{size}</span>;
+  }
+  const root = createRoot(app);
+  try {
+    await act(async () => root.render(<Cart/>));
+    const seen = renders;
+    await act(async () => { store.state.unrelated++; });
+    assert.equal(renders, seen);
+    await act(async () => {
+      store.batch(() => {
+        store.state.cart[0]!.n = 5;
+        store.state.cart.push({n: 8});
+      });
+    });
+    assert.equal(app.textContent, '5/2');
+    assert.equal(renders, seen + 1);
+    assert.equal(renderToString(<Cart/>), '<span>1<!-- -->/<!-- -->1</span>');
+  } finally {
+    await act(async () => root.unmount());
+    assert.equal(store.listenerCount(), 0);
+    close();
+  }
+});

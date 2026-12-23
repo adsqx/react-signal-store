@@ -1,8 +1,4 @@
-type Path = readonly string[];
-
-const childValue = (value: unknown, key: string): unknown =>
-  value !== null && typeof value === 'object' && Object.hasOwn(value, key)
-    ? (value as Record<string, unknown>)[key] : undefined;
+import { childValue, type Key } from '../internal/path.js';
 
 interface Node<E> {
   parent?: Node<E>;
@@ -15,7 +11,7 @@ interface Node<E> {
 export class PathIndex<E> {
   private readonly root: Node<E> = {};
 
-  add(path: Path, entry: E) {
+  add(path: readonly string[], entry: E) {
     let node = this.root;
     for (const key of path) {
       const children: Map<string, Node<E>> = node.children ??= new Map();
@@ -35,7 +31,7 @@ export class PathIndex<E> {
     };
   }
 
-  collect(before: unknown, after: unknown, target: Set<E>, knownPath?: Path) {
+  collect(before: unknown, after: unknown, target: Set<E>, knownPath?: readonly Key[]) {
     // An arbitrary transaction/replacement may change several branches. Walk only
     // observed leaves below changed references; never inspect unobserved values.
     const all = (node: Node<E>, prev: unknown, next: unknown): void => {
@@ -48,7 +44,8 @@ export class PathIndex<E> {
     let node = this.root;
     // A validated setValue write changes the ancestors plus the written subtree.
     // Array append also changes the parent's length, without changing siblings.
-    if (knownPath) for (const key of knownPath) {
+    if (knownPath) for (const segment of knownPath) {
+      const key = String(segment);
       if (Object.is(before, after)) return;
       if (node.entries) for (const e of node.entries) target.add(e);
       if (Array.isArray(before) && Array.isArray(after) && before.length !== after.length) {
