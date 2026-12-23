@@ -132,3 +132,55 @@ test('setValue inside a transaction rejects invalid data before commit',()=>{
  assert.equal(touched,false);
  assert.equal(state.getSnapshot().n,0);
 });
+
+test('snapshot ownership stays private, store-local and limited to validated copies', () => {
+  type State = {rows: readonly {n: number}[]};
+  const store = createReactSignalStore<State>({rows: [{n: 1}]});
+  const first = store.getSnapshot();
+  store.state.rows[0]!.n = 2;
+  const second = store.getSnapshot();
+  store.batch(d => { d.rows[0]!.n = 3; });
+  const third = store.getSnapshot();
+
+  for (const snapshot of [first, second, third]) {
+    assert.equal(Object.getPrototypeOf(snapshot), Object.prototype);
+    assert.equal(Object.getPrototypeOf(snapshot.rows), Array.prototype);
+    assert.deepEqual(Reflect.ownKeys(snapshot), ['rows']);
+    assert.deepEqual(Reflect.ownKeys(snapshot.rows), ['0', 'length']);
+    assert.deepEqual(Reflect.ownKeys(snapshot.rows[0]!), ['n']);
+    assert.ok(Object.isFrozen(snapshot.rows[0]));
+    store.setValue(['rows'], snapshot.rows);
+    assert.equal(store.getSnapshot().rows, snapshot.rows);
+    const foreign = createReactSignalStore<State>(snapshot).getSnapshot();
+    assert.deepEqual(foreign, snapshot);
+    assert.notEqual(foreign.rows, snapshot.rows);
+    assert.notEqual(foreign.rows[0], snapshot.rows[0]);
+  }
+
+  const clone = structuredClone(first);
+  store.replace(clone);
+  assert.notEqual(store.getSnapshot(), clone);
+  assert.notEqual(store.getSnapshot().rows[0], clone.rows[0]);
+  assert.equal(Object.isFrozen(clone.rows[0]), false);
+  const external = {n: 4};
+  store.replace(Object.freeze({...second, rows: [external]}));
+  external.n++;
+  assert.equal(store.getSnapshot().rows[0]!.n, 4);
+  assert.throws(() => store.replace({...first, rows: [{n: NaN}]}), /finite/);
+  assert.equal(store.getSnapshot().rows[0]!.n, 4);
+});
+
+test('wrapping an owned branch does not transfer snapshot ownership', () => {
+  const store = createReactSignalStore({row: {n: 1}});
+  const original = store.getSnapshot().row;
+  const wrapped = Proxy.revocable(original, {});
+  store.setValue(['row'], wrapped.proxy);
+  wrapped.revoke();
+  const saved = store.getSnapshot();
+  assert.notEqual(saved.row, original);
+  assert.deepEqual(saved.row, {n: 1});
+  assert.ok(Object.isFrozen(saved.row));
+  assert.throws(() => store.setValue(['row'], wrapped.proxy), TypeError);
+  assert.throws(() => store.setValue(['row'], Object.create(original)), /plain objects/);
+  assert.equal(store.getSnapshot(), saved);
+});

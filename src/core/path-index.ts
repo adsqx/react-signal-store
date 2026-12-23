@@ -39,12 +39,13 @@ export class PathIndex<E> {
     };
   }
 
-  collect(before: unknown, after: unknown, target: Set<E>, knownPath?: readonly Key[], changes?: BranchChanges) {
+  collect(before: unknown, after: unknown, enqueue: (entry: E, next: unknown) => void,
+          knownPath?: readonly Key[], changes?: BranchChanges) {
     // An arbitrary transaction/replacement may change several branches. Walk only
     // observed leaves below changed references; never inspect unobserved values.
     const all = (node: Node<E>, prev: unknown, next: unknown, hint?: BranchChanges): void => {
       if (Object.is(prev, next)) return;
-      if (node.entries) for (const e of node.entries) target.add(e);
+      if (node.entries) for (const e of node.entries) enqueue(e, next);
       if (!node.children) return;
       const verified = hint?.original === prev ? hint : undefined;
       const visited = verified?.children;
@@ -65,7 +66,7 @@ export class PathIndex<E> {
     if (knownPath) for (const segment of knownPath) {
       const key = String(segment);
       if (Object.is(before, after)) return;
-      if (node.entries) for (const e of node.entries) target.add(e);
+      if (node.entries) for (const e of node.entries) enqueue(e, after);
       if (Array.isArray(before) && Array.isArray(after) && before.length !== after.length) {
         const length = node.children?.get('length');
         if (length) all(length, before.length, after.length);
