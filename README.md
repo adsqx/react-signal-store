@@ -130,6 +130,60 @@ store.batch(state => {
   undefined properties on serialization can alter selectors that inspect keys.
 - Use `@adsq/react-signal-store/core` for React-free scripts/server core code.
 
+## Optional React devtools
+
+Available in this source revision through `@adsq/react-signal-store/devtools`. This entry has no React runtime dependency. The root, core and JSNQ entries do not import the observer. Attach one to a store only for the lifetime of a diagnostics view.
+
+```ts
+import { createStore } from '@adsq/react-signal-store/core';
+import { createReactDevtools } from '@adsq/react-signal-store/devtools';
+
+const store = createStore({ cart: [{ count: 1 }], draft: '' });
+const dev = createReactDevtools(store, {
+  storeName: 'checkout',
+  path: ['cart', 0, 'count'],
+  label: 'first item',
+  project: count => (count ?? 0) > 0,
+});
+const subscription = dev.action$.subscribe(event => console.log(event));
+
+store.batch(state => {
+  state.cart[0]!.count = 3;
+  state.cart[0]!.count = 4;
+});
+store.state.draft = 'unsent';  // unrelated to the watched path
+dev.action$.get();              // one PATH_CHANGE, sequence 1, value true
+
+subscription.unsubscribe();
+dev.destroy();
+```
+
+| Mode | Event | When it fires |
+| --- | --- | --- |
+| `createReactDevtools(store)` | `COMMIT` | On a store notification. One successful batch gives one notification. Rollback and unchanged snapshots are silent. |
+| `{ path: ['cart', 0, 'count'] }` | `PATH_CHANGE` | On a changed value at that path. Uses the store’s path index where available. A missing row yields `undefined` to a projection. |
+| `{ select: s => s.cart.length }` | `SELECTOR_CHANGE` | After a selector result changes. The selector runs at setup and on each store notification. Comparison defaults to `Object.is`. Pass `equals` for custom equality. |
+
+The service reports committed observations. It does not instrument reads, proxy creation or React render counts. Each observer maintains its own sequence and **one replay slot**. `action$.get()` starts at `null`. Late subscribers immediately receive the last event if present. `destroy()` detaches the observer from the store, clears listeners and drops the replay slot. In React, create the observer in an effect and return `() => dev.destroy()` from it.
+
+By default, events contain only the type, sequence and any explicit `storeName` or `label`. Path names, full snapshots, previous values and selector results stay out of the replay slot. A path or selector may opt in to a scalar `project` result. Use safe labels and projections. A selector retains its last successful result for comparison, so prefer a small result. For a boolean that should fire only on transitions, select the boolean directly. A projection changes the displayed value after the observer fires.
+
+Callbacks are synchronous. Subscriber exceptions are isolated, including during replay. If a selector or comparator throws, the next successful evaluation compares against the previous baseline. Failed or invalid projections produce metadata only. An optional `onError(error, source)` receives these failures locally. The observer has no global bus, history log, polling or network transport.
+
+### Measure observer overhead
+
+Run `npm run bench:devtools` to compare repeating a direct `store.state.tick` assignment on a two-field store. The script rotates the order, warms each mode with 5,000 writes, then reports seven rounds of 25,000 writes. It checks event counts, sequence checksums and teardown. Each attached service has one metadata-only subscriber. These local Node 24.24.0 measurements include the write itself on a shared host.
+
+| Mode | Events per round | Median µs per write |
+| --- | ---: | ---: |
+| No observer | 0 | 0.487 |
+| All commits | 25,000 | 0.759 |
+| Observe sibling path | 0 | 1.501 |
+| Observe changed path | 25,000 | 1.882 |
+| Select the changed number | 25,000 | 0.789 |
+
+Index maintenance costs more than a trivial selector in this small case. The path index helps avoid running unrelated work across many subscriptions. The script prints raw wall-clock samples so contention is visible. React rendering and browser layout are outside this benchmark.
+
 ## Optional JSNQ
 
 For the source revision, install the pinned JSNQ 0.2.1 build to use
