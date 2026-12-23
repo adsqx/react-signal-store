@@ -46,12 +46,16 @@ export function createReactSignalStore<S extends object>(initial: S): ReactSigna
   }
 
   function write(path: readonly Key[], input: unknown, array?: boolean) {
-    if (!path.length) {
+    // A caller-owned path can change during import or throw on a later read.
+    // Bind it once for the snapshot and the delivery queue. Draft writes
+    // have no path queue and the live proxy already supplies a fresh array.
+    const keys = active || array !== undefined ? path : [...path];
+    if (!keys.length) {
       if (active) failed = true;
       throw new TypeError('A store path cannot be empty');
     }
-    if (active) return transaction(draft => snapshots.writeDraft(draft, path, input, array));
-    publish(snapshots.writeSnapshot(source.getSnapshot(), path, input, array) as Immutable<S>, path);
+    if (active) return transaction(draft => snapshots.writeDraft(draft, keys, input, array));
+    publish(snapshots.writeSnapshot(source.getSnapshot(), keys, input, array) as Immutable<S>, keys);
   }
 
   const current = () => active ?? source.getSnapshot();

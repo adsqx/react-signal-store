@@ -176,11 +176,11 @@ Run `npm run bench:devtools` to compare repeating a direct `store.state.tick` as
 
 | Mode | Events per round | Median µs per write |
 | --- | ---: | ---: |
-| No observer | 0 | 0.487 |
-| All commits | 25,000 | 0.759 |
-| Observe sibling path | 0 | 1.501 |
-| Observe changed path | 25,000 | 1.882 |
-| Select the changed number | 25,000 | 0.789 |
+| No observer | 0 | 0.583 |
+| All commits | 25,000 | 0.796 |
+| Observe sibling path | 0 | 1.121 |
+| Observe changed path | 25,000 | 1.677 |
+| Select the changed number | 25,000 | 0.721 |
 
 Index maintenance costs more than a trivial selector in this small case. The path index helps avoid running unrelated work across many subscriptions. The script prints raw wall-clock samples so contention is visible. React rendering and browser layout are outside this benchmark.
 
@@ -245,7 +245,7 @@ function ActiveRows() {
   Unchanged branches retain their identity. Replacing the root container
   kind is unsupported. Use `store.replace` for a new snapshot.
 
-This package does not implement devtools, a named singleton registry or RxJS interop.
+The optional devtools entry works independently of JSNQ. This package has no named singleton registry or RxJS interop.
 
 ## Source layout
 
@@ -299,3 +299,78 @@ npm run --silent bench:size
 The store-only measurements require only the checkout and the built store. The last two use
 the separate comparison dependencies. The JSON report includes round medians, p95, projection counts for notifications, and optional V8 self-time samples.
 These are store operations. To measure a component, profile its rendering separately.
+
+### Reproduce the update comparison
+
+Each fresh snapshot container gets a private ES2022 field with a store-local token
+before freezing. This avoids a WeakSet insertion per copy. The field leaves plain
+object and array prototypes, reflected keys and JSON unchanged. Spreading or cloning
+a snapshot drops the token. Foreign data still goes through validation and copying.
+
+The path index passes each observed value to the delivery queue. Reentrant writes
+refresh pending values, and two reusable buffers keep registration order stable
+while callbacks run. A single indexed delivery skips sorting. Global callbacks use
+a cached list until membership changes.
+
+The table reports median **ns per operation** across 21 rounds of 2,000 operations
+after four warmups on a shared Linux host. The baseline is `a88cd3d`. Each round
+uses fresh stores, rotates candidates and checks results. Both runs use 512 rows,
+64 observers for notification stages and 8 edits per sparse batch. The browser
+uses minified ES2022 bundles at the default CPU rate.
+
+| Stage | Node 24.24.0 before → after | Chromium 158.0.8127.0 before → after | Zustand vanilla 5.0.8 Node / Chromium |
+| --- | ---: | ---: | ---: |
+| `write` | 1,528 → 1,149 | 1,232 → 1,075 | 690 / 752 |
+| `array-write` | 2,217 → 1,784 | 1,362 → 1,143 | 1,397 / 853 |
+| `state` | 3,251 → 2,514 | 4,212 → 4,758 | — |
+| `state-cached` | 1,816 → 1,317 | 1,360 → 1,177 | — |
+| `notify` | 4,079 → 3,271 | 2,743 → 2,302 | 6,076 / 5,357 |
+| `notify-selector` | 7,759 → 7,082 | 13,210 → 7,178 | — |
+| `batch-sparse` | 15,731 → 13,697 | 11,513 → 10,285 | — |
+
+The `notify` stage edits one row and reads all 64 projected results per commit.
+Both indexed builds evaluated the changed projection 2,000 times and unrelated
+projections zero times per round. General selectors and the Zustand subscriptions
+in this harness also evaluated 126,000 sibling projections. Zustand was faster
+for unobserved writes. Its updater copies the changed branches without this
+store's ownership checks or freezing. A dash means the harness has no matching
+reference stage. These measurements exclude React rendering and browser layout.
+
+Chromium's uncached `state` write took 13% longer in this run. Repeating
+just that stage gave 1,550 → 1,895 ns at 2,000 writes per round and
+3,184 → 2,042 ns at 20,000. The direction varied with the run and workload.
+The measurements do not establish a consistent gain for this stage.
+
+Wall-clock samples vary on a shared host. For `notify`, p95 of round means
+was 5,750 → 6,214 ns in Node and 3,333 → 3,452 ns in Chromium.
+For `batch-sparse`, p95 was 26,788 → 25,704 ns and
+15,200 → 13,895 ns respectively. The production root bundle grew from
+5,396 to 5,620 bytes gzip. The JSNQ pipeline remains outside that bundle.
+
+Use a sibling JSNQ checkout at `304ed864b2b745facb0048cce5aa944b21adeeea`.
+From this checkout, run the following in Bash with `CHROMIUM_PATH` pointing
+to a Chromium executable for the browser commands.
+
+```bash
+git worktree add --detach ../react-baseline a88cd3dfbf84c4f824be8c71aa620e1d0cbc149e
+npm ci --prefix ../react-baseline
+npm ci
+npm install --prefix ../jsnq
+npm ci --prefix ../jsnq/bench
+common=(
+  --require-jsnq=304ed864b2b745facb0048cce5aa944b21adeeea
+  react:baseline=../react-baseline react:candidate=. --compare
+  --rows=512 --observers=64 --warmup=4 --rounds=21
+)
+args=(
+  "${common[@]}" --iterations=2000
+  --stage=notify --stage=write --stage=array-write --stage=state
+  --stage=state-cached --stage=batch-sparse --stage=notify-selector
+)
+node ../jsnq/bench/sizes.mjs "${common[@]}"
+node --conditions=browser ../jsnq/bench/pipeline.mjs "${args[@]}"
+CPU_RATE=1 node ../jsnq/bench/browser.mjs "${args[@]}"
+for n in 2000 20000; do
+  CPU_RATE=1 node ../jsnq/bench/browser.mjs "${common[@]}" --stage=state --iterations="$n"
+done
+```

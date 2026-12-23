@@ -17,12 +17,31 @@ export function dataProperty(value: object, key: string): unknown {
   return descriptor.value;
 }
 
+// A derived class installs its private fields on the object returned by super().
+// Use that to mark only our own new, plain containers before freezing them.
+// The mark survives neither spread nor structuredClone, has no reflected key,
+// and costs no per-copy insertion into a growing WeakSet.
+class Container {
+  constructor(value: object) { return value; }
+}
+
+class SnapshotOwner extends Container {
+  readonly #owner: object;
+  constructor(value: object, owner: object) {
+    super(value);
+    this.#owner = owner;
+  }
+  static owns(value: object, owner: object): boolean {
+    return #owner in value && value.#owner === owner;
+  }
+}
+
 /** Each store only trusts branches it has validated and frozen itself. */
 export function createSnapshots<S extends object>() {
-  const owned = new WeakSet<object>();
+  const owner = {}; // Retaining an old snapshot must not keep the store alive.
 
   function freeze(value: RecordShape): RecordShape {
-    owned.add(value);
+    new SnapshotOwner(value, owner);
     return Object.freeze(value);
   }
 
@@ -32,7 +51,7 @@ export function createSnapshots<S extends object>() {
     if (value === null || typeof value === 'string' || typeof value === 'boolean' || value === undefined) return value;
     if (typeof value === 'number' && Number.isFinite(value)) return value;
     if (typeof value !== 'object') throw new TypeError('Store values must be plain data and finite numbers');
-    if (!mutable && owned.has(value)) return value;
+    if (!mutable && SnapshotOwner.owns(value, owner)) return value;
     if (value !== input) capture = undefined; // live views import by value
     if (capture && path) {
       const linked = capture(value, path);

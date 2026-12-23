@@ -153,3 +153,70 @@ test('indexed delivery agrees with exact global path selection under mixed write
  }
  row();permanent.forEach(off=>off());assert.equal(store.listenerCount(),0);
 });
+
+test('pending path subscriptions see the latest reentrant value once, including a return to baseline', () => {
+  const store = createReactSignalStore({n: 0});
+  const events: string[] = [];
+  store.subscribePath(['n'], () => {
+    const n = store.getSnapshot().n;
+    events.push('first ' + n);
+    if (n === 1) {
+      store.state.n = 2;
+      store.state.n = 0;
+    } else if (n === 3) {
+      store.state.n = 4;
+      store.state.n = 5;
+    }
+  });
+  store.subscribePath(['n'], () => events.push('last ' + store.getSnapshot().n));
+  store.state.n = 1;
+  assert.deepEqual(events.splice(0), ['first 1', 'first 0']);
+  store.state.n = 3;
+  assert.deepEqual(events.splice(0), ['first 3', 'last 5', 'first 5']);
+  store.state.n = 6;
+  assert.deepEqual(events, ['first 6', 'last 6']);
+});
+
+test('global listener membership is fixed per pass and refreshed after subscription changes', () => {
+  const store = createReactSignalStore({a: 0, b: 0});
+  const events: string[] = [];
+  let stop = () => {};
+  store.subscribe(() => {
+    const {a} = store.getSnapshot();
+    events.push('first ' + a);
+    if (a === 2) {
+      stop();
+      stop = store.subscribe(() => events.push('new ' + store.getSnapshot().a));
+      store.state.a = 3;
+    }
+  });
+  stop = store.subscribe(() => events.push('old'));
+  store.subscribePath(['b'], () => events.push('path'));
+  store.state.a = 1;
+  store.state.a = 2;
+  assert.deepEqual(events.splice(0), ['first 1', 'old', 'first 2', 'first 3', 'new 3']);
+  store.state.b = 1;
+  assert.deepEqual(events.splice(0), ['first 3', 'path', 'new 3']);
+  stop();
+  store.state.a = 4;
+  assert.deepEqual(events, ['first 4']);
+});
+
+test('a failed path iterator cannot leave tentative values in the delivery queue', () => {
+  const store = createReactSignalStore({row: {n: 0}, sibling: 0});
+  const seen: number[] = [];
+  store.subscribePath(['row'], () => seen.push(store.getSnapshot().row.n));
+  const path = ['row', 'n'] as const;
+  Object.defineProperty(path, Symbol.iterator, {
+    value: function* () {
+      yield 'row';
+      yield 'n';
+      throw new Error('incomplete path');
+    },
+  });
+  assert.throws(() => store.setValue(path, 1), /incomplete path/);
+  store.state.sibling++;
+  assert.deepEqual(seen, []);
+  store.state.row.n = 1;
+  assert.deepEqual(seen, [1]);
+});
